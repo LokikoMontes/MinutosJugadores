@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Control de Minutos — v10.2 (botones inline)</title>
+<style>
+  :root { --tile-min: 190px; --btn-h: 52px; }
+  html, body { height:100%; }
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; background:#f3f4f6; margin:0; -webkit-tap-highlight-color: transparent; }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 16px; padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+  h1 { margin: 0 0 8px; font-size: 22px; }
+  .controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }
+  button, a.button { border:0; border-radius:14px; padding:14px 16px; font-weight:800; cursor:pointer; min-height: var(--btn-h); font-size:17px; touch-action: manipulation; text-decoration:none; display:inline-block; text-align:center; }
+  .btn { background:#0ea5e9; color:white; }
+  .btn-gray{ background:#334155; color:white; }
+  .btn-red{ background:#ef4444; color:white; }
+  .btn-green{ background:#10b981; color:white; }
+  .btn-gold{ background:#f59e0b; color:#0b1020; }
+  .card { background:#fff; border:1px solid #e5e7eb; border-radius:16px; padding:12px; box-shadow:0 1px 3px rgba(0,0,0,.05); }
+  details summary { cursor:pointer; font-weight:800; }
+  .pad { margin-top:8px; }
+  textarea { width:100%; min-height:160px; border:1px solid #cbd5e1; border-radius:12px; padding:12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size:16px; }
+
+  .section { margin-top: 12px; }
+  .section h2 { margin:0 0 8px; font-size:18px; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(var(--tile-min), 1fr)); gap: 12px; }
+  .tile { background:#fecaca; border:2px solid #0f172a; border-radius:16px; padding:16px 12px; text-align:center; font-weight:900; user-select:none; touch-action:manipulation; }
+  .tile.play { background:#bbf7d0; }
+  .name { display:block; font-size:17px; }
+  .timer { display:block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; margin-top:6px; font-size: 17px; }
+  .pill { display:inline-block; background:#0ea5e9; color:#fff; padding:6px 12px; border-radius:9999px; font-size:15px; }
+
+  .dock {
+    position: fixed; left:0; right:0; bottom:0;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    background: rgba(248,250,252,.95);
+    border-top: 1px solid #e5e7eb;
+    backdrop-filter: blur(8px);
+    display:flex; gap:8px; justify-content:center; flex-wrap: wrap;
+  }
+  .dock a.button { flex:1 1 150px; }
+  .spacer { height: 10px; }
+  .hint { font-size:12px; color:#64748b; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>⏱️ Control de Minutos — v10.2</h1>
+    <div class="controls">
+      <div>Partido: <span id="global" class="pill">00:00</span></div>
+      <a href="#" class="button btn-green" onclick="start();return false;">Iniciar</a>
+      <a href="#" class="button btn-gray" onclick="pause();return false;">Pausar</a>
+      <a href="#" class="button btn-red" onclick="resetAll();return false;">Reset</a>
+      <a href="#" class="button btn" onclick="exportCSV();return false;">Exportar CSV</a>
+      <a href="#" class="button btn-gold" onclick="toggleWake();return false;" id="wakeBtn">Pantalla</a>
+    </div>
+
+    <details class="card" open>
+      <summary>✍️ Nombres del partido (una línea por jugador) + Cargar</summary>
+      <div class="pad">
+        <textarea id="names" placeholder="Ejemplo:
+Portero
+Lateral derecho
+Central 1
+Central 2
+Mediocentro
+..."></textarea>
+        <div class="controls">
+          <a href="#" class="button btn" onclick="loadList();return false;">Cargar lista</a>
+          <a href="#" class="button btn-green" onclick="make11();return false;">Marcar 11 primeros jugando</a>
+          <a href="#" class="button btn-gray" onclick="clearData();return false;">Borrar datos</a>
+        </div>
+        <p class="hint">Toca la caja para ponerla verde (juega) o roja (banquillo). Exporta CSV al final.</p>
+      </div>
+    </details>
+
+    <div class="section">
+      <h2>🟢 Jugando</h2>
+      <div id="gridPlay" class="grid card"></div>
+    </div>
+    <div class="section">
+      <h2>🔴 Banquillo</h2>
+      <div id="gridBench" class="grid card"></div>
+    </div>
+
+    <div class="spacer"></div>
+  </div>
+
+  <div class="dock">
+    <a href="#" class="button btn-green" onclick="start();return false;">Iniciar</a>
+    <a href="#" class="button btn-gray" onclick="pause();return false;">Pausar</a>
+    <a href="#" class="button btn" onclick="exportCSV();return false;">Exportar CSV</a>
+    <a href="#" class="button btn-gold" onclick="toggleWake();return false;" id="wakeBtn2">Pantalla</a>
+  </div>
+
+<script>
+  // ----- Estado & persistencia -----
+  const KEY = 'v10_2_state';
+  let state = null;
+  try { state = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { state = null; }
+  if (!state) { state = { started:false, global:0, players: [] }; }
+  function save(){ localStorage.setItem(KEY, JSON.stringify(state)); }
+
+  // ----- Util & reloj (deltas robustos) -----
+  const globalEl = document.getElementById('global');
+  function fmt(sec){ const m=String(Math.floor(sec/60)).padStart(2,'0'); const s=String(sec%60).padStart(2,'0'); return m+':'+s; }
+  let lastTs = Date.now();
+  function rafStep(){
+    const now = Date.now();
+    const secs = Math.floor((now - lastTs)/1000);
+    if (secs > 0){
+      if (state.started) state.global += secs;
+      state.players.forEach(p => { if (p.on) p.s += secs; });
+      lastTs += secs*1000;
+      updateUI();
+      save();
+    }
+    requestAnimationFrame(rafStep);
+  }
+  document.addEventListener('visibilitychange', ()=>{
+    const now = Date.now();
+    const secs = Math.floor((now - lastTs)/1000);
+    if (secs > 0){
+      if (state.started) state.global += secs;
+      state.players.forEach(p => { if (p.on) p.s += secs; });
+    }
+    lastTs = now;
+    updateUI(); save();
+  });
+
+  // ----- Render -----
+  const gridPlay = document.getElementById('gridPlay');
+  const gridBench = document.getElementById('gridBench');
+  function render(){
+    globalEl.textContent = fmt(state.global);
+    gridPlay.innerHTML = ''; gridBench.innerHTML='';
+    state.players.forEach(p => {
+      const tile = document.createElement('div');
+      tile.className = 'tile' + (p.on ? ' play' : '');
+      tile.innerHTML = `<span class="name">${p.name}</span><span class="timer">${fmt(p.s)}</span>`;
+      tile.onclick = function(){ p.on = !p.on; save(); render(); };
+      (p.on ? gridPlay : gridBench).appendChild(tile);
+    });
+  }
+  function updateUI(){
+    document.querySelectorAll('.tile').forEach((el)=>{
+      const name = el.querySelector('.name').textContent;
+      const p = state.players.find(pp=>pp.name===name);
+      if (p){ el.querySelector('.timer').textContent = fmt(p.s); el.className='tile'+(p.on?' play':''); }
+    });
+    globalEl.textContent = fmt(state.global);
+  }
+
+  // ----- Funciones globales (para onclick inline) -----
+  window.loadList = function loadList(){
+    const names = document.getElementById('names');
+    const lines = (names.value||'').split('\n').map(s=>s.trim()).filter(Boolean);
+    if (!lines.length){ alert('Pega nombres, una línea por jugador'); return false; }
+    state.players = lines.map((name,i)=>({id:i+1, name, s:0, on:false}));
+    state.started = false; state.global = 0; save(); render();
+    alert('Lista cargada: '+lines.length+' jugadores');
+    return false;
+  }
+  window.make11 = function make11(){ state.players.forEach((p,i)=> p.on = (i < 11)); save(); render(); return false; }
+  window.clearData = function clearData(){
+    if (!confirm('¿Borrar datos guardados y recargar?')) return false;
+    localStorage.removeItem(KEY); location.reload(); return false;
+  }
+  window.start = function start(){ state.started = true; save(); return false; }
+  window.pause = function pause(){ state.started = false; save(); return false; }
+  window.resetAll = function resetAll(){
+    if (!confirm('¿Poner a 0 todos los tiempos?')) return false;
+    state.global = 0; state.players.forEach(p=> p.s = 0); save(); render(); return false;
+  }
+  window.exportCSV = function exportCSV(){
+    let rows = [['Jugador','Minutos','Segundos','TotalSegundos','Estado','PartidoTotalSegundos']];
+    state.players.forEach(p=>{
+      const min = Math.floor(p.s/60);
+      const sec = p.s%60;
+      rows.push([p.name, min, sec, p.s, p.on?'Jugando':'Banquillo', state.global]);
+    });
+    let csvContent = rows.map(r=>r.join(',')).join('\n');
+    const blob = new Blob([csvContent], {type:'text/csv;charset=utf-8;'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = 'minutos_jugadores.csv';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
+    return false;
+  }
+
+  // Wake Lock
+  let wakeLock = null;
+  window.toggleWake = async function toggleWake(){
+    try {
+      if (!wakeLock) {
+        if ('wakeLock' in navigator) {
+          wakeLock = await navigator.wakeLock.request('screen');
+          wakeLock.addEventListener('release', ()=>{ wakeLock = null; setWakeText(false); });
+          setWakeText(true);
+        } else {
+          alert('Tu navegador no soporta mantener pantalla encendida (Wake Lock).');
+        }
+      } else {
+        await wakeLock.release(); wakeLock = null; setWakeText(false);
+      }
+    } catch (e) { alert('No se pudo cambiar el estado de pantalla activa.'); }
+    return false;
+  }
+  function setWakeText(active){
+    const t = active ? 'Pantalla ✅' : 'Pantalla';
+    document.getElementById('wakeBtn').textContent = t;
+    document.getElementById('wakeBtn2').textContent = t;
+  }
+
+  // Inicio
+  render();
+  lastTs = Date.now();
+  requestAnimationFrame(rafStep);
+</script>
+</body>
+</html>
